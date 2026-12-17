@@ -30,10 +30,10 @@ __global__ void sample_seam_luma_kernel(Input first, Input second, unsigned char
         output[index] = 0;
         return;
     }
-    const float x = fminf(__fmul_rn(uv.x, seam_lens_size), seam_lens_size - 1);
-    const float y = fminf(__fmul_rn(uv.y, seam_lens_size), seam_lens_size - 1);
+    const float x = fminf(__fmul_rn(uv.x, input.side), input.side - 1);
+    const float y = fminf(__fmul_rn(uv.y, input.side), input.side - 1);
     const int left = __float2int_rz(x), top = __float2int_rz(y);
-    const int right = min(left + 1, seam_lens_size - 1), bottom = min(top + 1, seam_lens_size - 1);
+    const int right = min(left + 1, input.side - 1), bottom = min(top + 1, input.side - 1);
 
     // The SDK's slerpNorm00 rounds each SSE operation and truncates the sum.
     const float a = __fadd_rn(__fsub_rn(1.0f, x), left);

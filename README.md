@@ -1,16 +1,121 @@
 # insv-cuda-stitcher
 
-**Insta360 X5 · INSV · CUDA · 360° video stitching**
+**Insta360 X5 · INSV · CUDA · 360° stitching and stabilization** · [中文安装和使用说明](standalone/README.md)
 
-A Linux research project for stitching dual-fisheye Insta360 X5 video into an equirectangular panorama. It accelerates selected MediaSDK stages with CUDA, uses NVDEC and NVENC, and checks the result against the original export. The 5.7K path preserves the SDK's FlowState pose filtering and runs rolling-shutter correction and per-frame spherical projection on the GPU.
+Export a dual-fisheye X5 recording to a stabilized 2:1 equirectangular MP4 on Linux. The standalone executable reads camera calibration, exposure and IMU data directly from the INSV. It uses NVIDIA hardware decoding and encoding, CUDA optical flow and rolling-shutter correction. It runs without Insta360 MediaSDK, vendor PTX, Frida, OpenGL, captured maps or model weights.
 
-## 适用范围
+**独立版可直接读取 X5 双轨 INSV，完成拼接、防抖和全景 MP4 导出。** 编译和运行都不需要原厂 SDK。默认按原片两路视频的宽度之和输出，保留帧率、视频时间戳和首条 AAC 音轨。HEVC 使用两路平均码率之和作为 VBR 目标，实际码率会随内容浮动。
 
-本项目基于 Insta360 X5 双鱼眼 INSV 的拼接与防抖实验，面向 Linux x86-64 和指定的 MediaSDK 3.1.5 构建。当前验证流程依赖固定样片的帧数、时间戳、标定和投影。其他 INSV 文件需要重新适配与验证。仓库只包含项目源码、测试和说明，完整导出所需的原厂 SDK、PTX 和样片由使用者在本地提供。
+## Dependencies / 运行环境
+
+| Component | Requirement |
+| --- | --- |
+| System | Linux x86-64, tested on Ubuntu 22.04 |
+| GPU | An NVIDIA GPU and driver supporting two HEVC NVDEC inputs and HEVC NVENC at the full panorama width |
+| Build tools | Git, GNU Make, a C++17 compiler, pkg-config and the CUDA Toolkit with `nvcc` |
+| FFmpeg | Development headers, libraries and pkg-config files for `libavformat`, `libavcodec` and `libavutil`. The linked build must support CUDA HEVC decoding and `hevc_nvenc`. |
+| Runtime | NVIDIA driver libraries, CUDA runtime and any shared FFmpeg libraries used at link time |
+
+The standalone executable calls FFmpeg libraries directly. Python, `requirements.txt`, the FFmpeg CLI and ffprobe are optional for export. The commands below use the CLI for diagnostics and verification.
+
+### Install and check / 安装和检查
+
+Install the NVIDIA driver and CUDA Toolkit first. On Ubuntu, install the remaining build tools and FFmpeg packages with the following commands. If you already have an NVIDIA-enabled FFmpeg build with development files, skip the second install command.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git build-essential pkg-config
+sudo apt-get install -y ffmpeg libavformat-dev libavcodec-dev libavutil-dev
+```
+
+Check the active installation before building. The last two commands should show `cuda` and `hevc_nvenc` respectively.
+
+```bash
+nvidia-smi
+export CUDA_HOME=/usr/local/cuda
+"$CUDA_HOME/bin/nvcc" --version
+pkg-config --modversion libavformat libavcodec libavutil
+ffmpeg -hide_banner -h decoder=hevc 2>&1 | grep -w cuda
+ffmpeg -hide_banner -encoders 2>&1 | grep -w hevc_nvenc
+```
+
+**Check which FFmpeg libraries you link.** Distribution packages may lack NVIDIA support. A working `ffmpeg` command can coexist with a different set of development libraries. If your NVIDIA-enabled FFmpeg is installed in a separate prefix, set `PKG_CONFIG_PATH` as shown [below](#custom-build).
+
+## Build and run / 编译和运行
+
+Clone the whole repository. The standalone build uses shared CUDA source files under `reconstruction/stitch/cuda`.
+
+```bash
+git clone https://github.com/yinger650/insv-cuda-stitcher.git
+cd insv-cuda-stitcher
+make -C standalone -j4
+./build/insv-stitch --help
+```
+
+Run from the repository root. Replace `input.insv` with a supported recording and choose unused output paths. The first command exports a short preview. Omit `--frames` to process the whole file.
+
+```bash
+./build/insv-stitch input.insv preview.mp4 --frames 120
+./build/insv-stitch input.insv panorama.mp4
+```
+
+The output retains the source frame rate and timestamps, copies the first AAC track when present and targets the sum of both video bitrates with HEVC VBR. Allow around 3.9 GB for a 202-second recording at 154 Mbps. To select one GPU on a multi-GPU machine, prefix the command with `CUDA_VISIBLE_DEVICES=1` for the second card.
+
+### Custom build
+
+The defaults are `CUDA_HOME=/usr/local/cuda` and `CUDA_ARCH=native`. Set `CUDA_ARCH` explicitly when compiling without a visible GPU or targeting a different machine. This example targets the tested RTX 4060. Replace the two installation paths as needed. Clean the previous build when changing CUDA or FFmpeg.
+
+```bash
+export CUDA_HOME=/usr/local/cuda
+export PKG_CONFIG_PATH="/opt/ffmpeg/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --variable=prefix libavcodec
+make -C standalone clean
+make -C standalone -j4 CUDA_ARCH=sm_89
+```
+
+If the loader reports missing shared libraries, check `ldd ./build/insv-stitch`. Add the appropriate CUDA and FFmpeg library directories to the runtime search path. For example, with the paths above, use `export LD_LIBRARY_PATH="$CUDA_HOME/lib64:/opt/ffmpeg/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"`.
+
+## Supported recordings
+
+| Input | Output |
+| --- | --- |
+| Two 2880×2880 HEVC tracks | 5760×2880 HEVC, verified with an X5 recording |
+| Two 3840×3840 HEVC tracks | 7680×3840 HEVC, synthetic pipeline test only |
+
+The tested profile is a single-file X5 V3 recording with V6 calibration, raw IMU, per-frame exposure data and synchronized 8-bit constant-frame-rate HEVC tracks. Stabilization uses the world-fixed (`kStill`) profile. Other camera models, split recordings, 10-bit inputs, custom protectors and other stabilization profiles are unverified. The program reports an error when it detects an unsupported layout.
+
+[实现与测试说明](standalone/README.md) · [INSV 解析](standalone/insv.cpp) · [防抖](standalone/stabilize.cpp) · [接缝光流](standalone/seam.cu) · [拼接与遮罩](standalone/stitch.cu)
+
+## Standalone validation
+
+One fixed-camera X5 clip on a desktop RTX 4060 8 GB, including decode, stitching, stabilization, encode, AAC copy and disk I/O, took **164.74 s for 12,084 frames (73.35 fps)**. All source timestamps and the AAC payload matched. Video bitrate averaged 154.43 Mbps for a 154.12 Mbps target.
+
+The comparison against the original export scored **39.77 dB PSNR and 0.9695 SSIM** across all 12,084 shared frames. Maximum orientation difference across 616,284 rolling-shutter samples was below 0.000002°. The encodes differ at pixel level. Handheld footage and real 8K recordings still need testing. [Details and diagnostic warnings](standalone/README.md).
+
+Run the CPU and GPU tests without a recording. The CPU tests need only Make and a C++17 compiler.
+
+```bash
+make -C standalone check
+make -C standalone check-gpu
+```
+
+For a **complete export**, Python 3, ffprobe and ffmpeg can verify both lens timelines, spherical metadata and copied AAC packets. The second command also computes PSNR and SSIM against an existing reference recording. Omit `--cuda` to decode the comparison on the CPU.
+
+```bash
+python3 standalone/verify.py input.insv panorama.mp4
+python3 standalone/verify.py input.insv panorama.mp4 --reference reference.mp4 --cuda
+```
+
+## Earlier SDK comparison harness
+
+The following section is for reproducing the original SDK experiment only. Everything required for standalone export is documented above.
+
+<details>
+<summary>Legacy build, results and verification commands</summary>
 
 [中文实验记录与复现步骤](reconstruction/stitch/cuda/README.md) · [CUDA 渲染](reconstruction/stitch/cuda/render_stitch.cu) · [防抖校正图](reconstruction/stitch/cuda/sdk_flowstate_map.cu) · [导出验证](reconstruction/stitch/cuda/verify_live_export.sh)
 
-## RTX 4060 results
+### RTX 4060 results
 
 One X5 recording, 12,084 pairs of 2880×2880 HEVC frames at 60000/1001 fps, Intel i7-13700 and a desktop RTX 4060 8 GB. All runs used FlowState in `kStill` mode without direction lock. The 5760×2880 HEVC export targeted the sum of the two lens bitrates, 154.12 Mbps, and averaged 154.42 Mbps.
 
@@ -24,7 +129,7 @@ The timer includes reading the source and writing the MP4 to memory-backed stora
 
 The SDK reported an exposure-timing warning on this sample. The reference and one CUDA run also reported a memory deallocation error during SDK shutdown. The second CUDA run exited normally. The output comparison checks reproducibility, and leaves the cause of those warnings open.
 
-## Run the tests
+### Run the tests
 
 Python 3.11+ and a C++17 compiler are required. Run from the repository root. These tests work without MediaSDK or a recording. Tests using a local PTX reference are skipped when it is absent.
 
@@ -41,9 +146,9 @@ With an NVIDIA GPU and the CUDA toolkit, run the projection tests and synthetic 
 CUDA_HOME=/usr/local/cuda CUDA_ARCH=sm_89 ./scripts/check.sh --cuda
 ```
 
-## Reproduce the export experiment
+### Reproduce the export experiment
 
-Full export requires a compatible Linux MediaSDK installation, the matching recording, FFmpeg with ffprobe, NVIDIA drivers, CUDA, EGL, GNU time, pkg-config and the NVIDIA codec headers. The optimized inverse search also uses an external PTX reference. The verification scripts use Frida in a newly launched local SDK process. Native bindings and code offsets depend on the exact SDK binary.
+Export through this legacy harness requires a compatible Linux MediaSDK installation, the matching recording, FFmpeg with ffprobe, NVIDIA drivers, CUDA, EGL, GNU time, pkg-config and the NVIDIA codec headers. The optimized inverse search also uses an external PTX reference. The verification scripts use Frida in a newly launched local SDK process. Native bindings and code offsets depend on the exact SDK binary.
 
 | Variable | Local input |
 | --- | --- |
@@ -65,5 +170,7 @@ X5_WAVEFRONT=1 ./reconstruction/stitch/cuda/verify_live_export.sh /dev/shm/x5-ex
 ```
 
 The output directory contains `native/stitched.mp4`, `candidate/stitched.mp4`, `comparison.txt` and timing reports. Set `X5_FLOWSTATE_MAP=verify` to additionally compare each CUDA correction map with the SDK CPU implementation. The [experiment notes](reconstruction/stitch/cuda/README.md) include the 1920×960 baseline, queue tuning, and a command to copy the original AAC track after verification.
+
+</details>
 
 This is an independent research project. Insta360 and FlowState are names used to identify the tested hardware and software.

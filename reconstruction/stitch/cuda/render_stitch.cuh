@@ -13,12 +13,14 @@ struct PitchedSeamLuma {
     const unsigned char* y;
     int pitch;
     const float2* map;
+    int side = seam_lens_size;
 };
 
 struct ArraySeamLuma {
     // An R8 plane bound with unnormalized, point, element-type texture access.
     cudaTextureObject_t y;
     const float2* map;
+    int side = seam_lens_size;
 };
 
 // Each map has seam_pixels normalized coordinates. The caller owns the input

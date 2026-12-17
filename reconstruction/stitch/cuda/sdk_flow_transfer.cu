@@ -1,3 +1,4 @@
+#include "line_sampling.cuh"
 #include <cuda.h>
 #include <cuda_runtime.h>
 
