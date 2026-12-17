@@ -2,6 +2,8 @@
 
 程序从一个 INSV 文件里读取两路鱼眼视频、镜头标定、陀螺仪、加速度计和逐帧曝光数据。输出为带等距柱状投影标记的 HEVC MP4，使用世界坐标固定的防抖模式。编译和导出都无需原厂 SDK、原厂 PTX、Python、Frida、OpenCV、EGL 或 AI 模型。
 
+**RTX 4060 实测**　开启防抖导出 5.7K 样片，独立版速度为原厂 SDK 的 **1.26 倍**。[完整对比](#rtx-4060-实测) · [4090 复测方法](#rtx-4090-复测)
+
 ## 依赖与安装
 
 | 阶段 | 所需环境 |
@@ -113,9 +115,42 @@ ${CUDA_HOME:-/usr/local/cuda}/bin/compute-sanitizer --tool memcheck \
 rmdir "$work"
 ```
 
+## RTX 4060 实测
+
+用 X5 固定机位拍摄的夜间球场视频全长 201.60 秒。与原厂 MediaSDK 3.1.5 相比，独立版的**吞吐量提高了 25.6%**，导出整段视频**少用 41.57 秒**，耗时缩短了 **20.4%**。
+
+| 5.7K 防抖导出 | 总耗时 | 输入帧对/秒 | 相对原厂速度 |
+| --- | ---: | ---: | ---: |
+| 原厂 MediaSDK 3.1.5（`MediaSDKTest`） | 204.05 秒 | 59.22 | 1.00× |
+| 独立版 `insv-stitch`（`ea86bc8`） | **162.48 秒** | **74.37** | **1.26×** |
+
+- **测试条件**　Linux、i7-13700、单张桌面版 RTX 4060 8 GB。输入为两路 2880×2880 HEVC，共 12,084 对画面，帧率 60000/1001 fps。两版均开启世界固定防抖（`kStill`），用 NVENC 输出 5760×2880 HEVC，目标视频码率 154.12 Mbps。
+- **计时方法**　两版分别在不同时间各测一次，均写入内存盘 `/dev/shm`。每秒帧对数按 12,084 除以整个进程的耗时计算，包含读片、解码、拼接、防抖、编码、音频处理和 MP4 写出，不含编译和验证。
+- **输出差异**　原厂 SDK 重编码 AAC，末尾多输出一帧，写完可解码的 MP4 后在退出时报告 `free(): invalid pointer`。独立版直接复制 AAC，保留原片时间戳。另一次独立版写入磁盘耗时 164.74 秒（73.35 对/秒），成片与独立版内存盘结果逐字节相同。
+
+### RTX 4090 复测
+
+目前没有 RTX 4090 实测数据。在 4090 机器上按上文编译后，从仓库根目录运行下面的命令，把 `input.insv` 换成实际文件路径。测速另需 GNU time（Ubuntu 可用 `sudo apt-get install time` 安装）和 `ffprobe`。每次会打印新建的输出目录，以上述样片为例，每次需预留约 3.9 GB 内存盘空间。
+
+```bash
+git rev-parse --short HEAD
+nvidia-smi --query-gpu=name,driver_version --format=csv
+df -h /dev/shm
+input=input.insv
+run=$(mktemp -d /dev/shm/insv-bench.XXXXXXXX) &&
+  echo "$run" &&
+  LC_ALL=C /usr/bin/time -f '%e' -o "$run/seconds.txt" \
+    ./build/insv-stitch "$input" "$run/panorama.mp4" &&
+  pairs=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames \
+    -of default=nw=1:nk=1 "$input") &&
+  LC_ALL=C awk -v n="$pairs" '{printf "Wall %.2f s, %.2f pairs/s\n", $1, n/$1}' "$run/seconds.txt"
+```
+
+若内存盘空间不足，可将 `/dev/shm` 换成磁盘上的目录，两版保持一致。单测独立版只需记录总耗时和每秒帧对数。要算 4090 上相对原厂的加速比，请在同一台 4090 机器上用同一份素材和相同输出设置，分别测试两版，每版跑三次，每次只运行一个导出任务。加速比 = 原厂耗时中位数 ÷ 独立版耗时中位数。
+
 ## 本机验证记录
 
-在 RTX 4060 8 GB 上导出同一段 X5 夜间球场视频，时长 201.6014 秒，含 12,084 对 2880×2880 画面。输出为 5760×2880、60000/1001 fps、HEVC 全范围 BT.709。单进程墙钟耗时 164.74 秒，约 73.35 帧/秒，包含元数据、解码、拼接、防抖、编码、音频复制和写盘。目标视频码率 154,121,975 bit/s，实测 154,431,661 bit/s。所有视频 PTS 与两路原片一致，AAC 包时间戳及数据 SHA-256 一致。
+上述独立版成片为 HEVC 全范围 BT.709，目标视频码率 154,121,975 bit/s，实测 154,431,661 bit/s。所有视频 PTS 与两路原片一致，AAC 包时间戳及数据 SHA-256 一致。
 
 在 12,084 帧共同时间轴上，用 FFmpeg 比较最终成片与先前已核对为与原厂逐字节相同的参考成片。平均 PSNR 为 **39.7656 dB**，单帧范围 38.9714–46.4398 dB。整体 SSIM 为 **0.969514**，亮度 SSIM 为 0.958316。两个输出逐像素有差异。
 

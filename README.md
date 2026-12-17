@@ -6,6 +6,8 @@ Export a dual-fisheye X5 recording to a stabilized 2:1 equirectangular MP4 on Li
 
 **独立版可直接读取 X5 双轨 INSV，完成拼接、防抖和全景 MP4 导出。** 编译和运行都不需要原厂 SDK。默认按原片两路视频的宽度之和输出，保留帧率、视频时间戳和首条 AAC 音轨。HEVC 使用两路平均码率之和作为 VBR 目标，实际码率会随内容浮动。
 
+**RTX 4060 · 5.7K** — The standalone exporter was **1.26× as fast as Insta360 MediaSDK** on one X5 clip with stabilization enabled. [Benchmark](#rtx-4060-benchmark) · [4090 复测方法](standalone/README.md#rtx-4090-复测)
+
 ## Dependencies / 运行环境
 
 | Component | Requirement |
@@ -86,9 +88,42 @@ The tested profile is a single-file X5 V3 recording with V6 calibration, raw IMU
 
 [实现与测试说明](standalone/README.md) · [INSV 解析](standalone/insv.cpp) · [防抖](standalone/stabilize.cpp) · [接缝光流](standalone/seam.cu) · [拼接与遮罩](standalone/stitch.cu)
 
+## RTX 4060 benchmark
+
+On one 201.60 s X5 recording, the standalone exporter processed **25.6% more frame pairs per second** than Insta360 MediaSDK 3.1.5. It saved **41.57 s (20.4%)** on the full export.
+
+| 5.7K stabilized export | Wall time | Input pairs/s | Throughput vs SDK |
+| --- | ---: | ---: | ---: |
+| Insta360 MediaSDK 3.1.5 (`MediaSDKTest`) | 204.05 s | 59.22 | 1.00× |
+| Standalone `insv-stitch` (`ea86bc8`) | **162.48 s** | **74.37** | **1.26×** |
+
+- **Setup** — Intel i7-13700, one desktop RTX 4060 8 GB, Linux. Both runs used the same fixed-camera clip with 12,084 pairs of 2880×2880 HEVC frames at 60000/1001 fps. Both exported 5760×2880 HEVC via NVENC at a 154.12 Mbps target with world-fixed stabilization (`kStill`).
+- **Timing** — One run per exporter on separate occasions, both writing to `/dev/shm`. Throughput is 12,084 divided by whole-process wall time, including source reads, decode, stitching, stabilization, encoding, audio and MP4 output. Build and verification are excluded.
+- **Output differences** — The SDK re-encoded AAC, repeated the last video frame and reported `free(): invalid pointer` during shutdown after writing a decodable MP4. The standalone exporter copied AAC and preserved all source timestamps. A separate standalone export to disk took 164.74 s (73.35 pairs/s) and matched the standalone memory-backed output byte for byte.
+
+### Benchmark on an RTX 4090
+
+No RTX 4090 results are available yet. Build on the target machine, then run from the repository root with your own `input.insv`. This example uses GNU time (Ubuntu package `time`), `ffprobe` and about 3.9 GB of free space in `/dev/shm` per run for the clip above.
+
+```bash
+git rev-parse --short HEAD
+nvidia-smi --query-gpu=name,driver_version --format=csv
+df -h /dev/shm
+input=input.insv
+run=$(mktemp -d /dev/shm/insv-bench.XXXXXXXX) &&
+  echo "$run" &&
+  LC_ALL=C /usr/bin/time -f '%e' -o "$run/seconds.txt" \
+    ./build/insv-stitch "$input" "$run/panorama.mp4" &&
+  pairs=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames \
+    -of default=nw=1:nk=1 "$input") &&
+  LC_ALL=C awk -v n="$pairs" '{printf "Wall %.2f s, %.2f pairs/s\n", $1, n/$1}' "$run/seconds.txt"
+```
+
+Each run prints a fresh output directory. If space is limited, use the same disk for both exporters. To measure the speedup on a 4090, run each exporter three times on that card with the same clip and settings, one export at a time. Divide the median SDK time by the median standalone time.
+
 ## Standalone validation
 
-One fixed-camera X5 clip on a desktop RTX 4060 8 GB, including decode, stitching, stabilization, encode, AAC copy and disk I/O, took **164.74 s for 12,084 frames (73.35 fps)**. All source timestamps and the AAC payload matched. Video bitrate averaged 154.43 Mbps for a 154.12 Mbps target.
+The standalone export averaged 154.43 Mbps for a 154.12 Mbps video target. All source timestamps and the AAC payload matched.
 
 The comparison against the original export scored **39.77 dB PSNR and 0.9695 SSIM** across all 12,084 shared frames. Maximum orientation difference across 616,284 rolling-shutter samples was below 0.000002°. The encodes differ at pixel level. Handheld footage and real 8K recordings still need testing. [Details and diagnostic warnings](standalone/README.md).
 
@@ -115,7 +150,7 @@ The following section is for reproducing the original SDK experiment only. Every
 
 [中文实验记录与复现步骤](reconstruction/stitch/cuda/README.md) · [CUDA 渲染](reconstruction/stitch/cuda/render_stitch.cu) · [防抖校正图](reconstruction/stitch/cuda/sdk_flowstate_map.cu) · [导出验证](reconstruction/stitch/cuda/verify_live_export.sh)
 
-### RTX 4060 results
+### Earlier RTX 4060 runs with the SDK
 
 One X5 recording, 12,084 pairs of 2880×2880 HEVC frames at 60000/1001 fps, Intel i7-13700 and a desktop RTX 4060 8 GB. All runs used FlowState in `kStill` mode without direction lock. The 5760×2880 HEVC export targeted the sum of the two lens bitrates, 154.12 Mbps, and averaged 154.42 Mbps.
 
